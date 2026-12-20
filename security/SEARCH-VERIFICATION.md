@@ -135,3 +135,9 @@ The lookup and item response observations were sanitized before leaving the TV.
 The additional case is retained in the real-response replay corpus (now 15 cases).
 The one-shot page was replaced by a harmless redirect, both current and legacy
 startup menus restored, and the temporary collector and tunnel stopped automatically.
+
+## Build 15 cleanup
+
+Removed the retired logger, manifest/track dumps, experimental BARE/BLOB modes,
+and optional audio diagnostic hook. Production search regression fixtures remain.
+The deployment removes standalone diagnostic pages and collectors entirely.

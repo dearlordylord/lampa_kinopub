@@ -22,24 +22,10 @@
    *  CONSTANTS                                                   *
    * ============================================================ */
 
-  var PLUGIN_VERSION  = '1.0.74-personal.14';
+  var PLUGIN_VERSION  = '1.0.75-personal.15';
   // Public manifest-proxy URL — set near KP_PROXY_URL declaration below.
   var COMPONENT_NAME  = 'online_kp';
   var BALANSER        = 'kpapi';
-
-  // ── DIAGNOSTIC: BARE PLAYBACK MODE ────────────────────────────────────
-  // When true, strips voice-track manipulation (applyVoiceTrack, MutationObserver
-  // on player-panel, play.voiceovers single entry, pendingVoice, play.translate).
-  // Used in v1.0.22-bare to isolate the cause of 4K crashes — diagnosis
-  // confirmed the issue was HLS4 multi-track demux on Tizen AVPlayer, not
-  // our hooks. Flag kept for future diagnostic use; default false in production.
-  var KP_BARE_MODE = false;
-
-  // ── BLOB-TEST mode (legacy) — kept for diagnostics, default false. ────
-  // v1.0.29-blob-test/data-test confirmed Tizen AVPlayer rejects both blob:
-  // and data:application/vnd.apple.mpegurl URI schemes for HLS masters.
-  // Replaced by KP_PROXY_MODE which routes through public manifest-proxy.
-  var KP_BLOB_TEST = false;
 
   // ── HLS4 MANIFEST PROXY (production solution from v1.0.30) ─────────────
   // Plugin pings KP_PROXY_URL/health on startup; if reachable, switches
@@ -87,31 +73,10 @@
   // Storage keys
   var KEY_TOKEN       = 'kp_token';
   var KEY_REFRESH     = 'kp_refresh';
-  var KEY_LOG_URL     = 'kp_log_url';
   var KEY_MAX_QUAL    = 'kp_max_quality';
   var KEY_FORMAT      = 'kp_format';
   var KEY_PROXY       = 'kp_proxy';
   var KEY_SUBS        = 'kp_subtitles_enabled';
-
-  /* ============================================================ *
-   *  LOGGER                                                      *
-   *  - prints to console with [KP:tag] prefix                    *
-   *  - batches records and POSTs to remote log-server            *
-   * ============================================================ */
-
-  // Privacy fork: disable diagnostics, remote logs and global console hooks.
-  // Logs previously included activation codes and signed playback URLs.
-  var Logger = (function () {
-    function noop() {}
-    return { debug: noop, info: noop, warn: noop, error: noop,
-      reload: noop, flush: noop, session: function () { return ''; } };
-  })();
-
-  Logger.info('boot', 'kp.js v' + PLUGIN_VERSION + ' starting', {
-    session: Logger.session(),
-    app: Lampa.Manifest.app_digital,
-    ua: navigator.userAgent
-  });
 
   /* ============================================================ *
    *  KINOPUB API                                                 *
@@ -168,7 +133,7 @@
     }
 
     function deviceCode(network, success, error) {
-      Logger.info('auth', 'POST /oauth2/device grant=device_code');
+
       call('POST', API_HOST + '/oauth2/device',
         commonForm('grant_type=device_code'),
         { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -177,17 +142,15 @@
           // Lampa.Reguest may already parse JSON; tolerate both
           if (typeof json === 'string') { try { json = JSON.parse(json); } catch (e) {} }
           if (json && json.code) {
-            Logger.info('auth', 'device code received', {
-              user_code: json.user_code, expires_in: json.expires_in, interval: json.interval
-            });
+
             success(json);
           } else {
-            Logger.error('auth', 'device code unexpected response', json);
+
             error({}, 'bad_response');
           }
         },
         function (xhr, status) {
-          Logger.error('auth', 'device code error', { http: xhr && xhr.status, status: status });
+
           error(xhr, status);
         },
         15000
@@ -202,13 +165,13 @@
         function (json) {
           if (typeof json === 'string') { try { json = JSON.parse(json); } catch (e) {} }
           if (json && json.access_token) {
-            Logger.info('auth', 'access_token received');
+
             setTokens(json.access_token, json.refresh_token);
             success(json);
           } else if (json && (json.error === 'authorization_pending' || json.error === 'slow_down')) {
             pending();
           } else {
-            Logger.warn('auth', 'unexpected device_token response', json);
+
             pending();
           }
         },
@@ -218,7 +181,7 @@
           if (resp && (resp.error === 'authorization_pending' || resp.error === 'slow_down')) {
             pending();
           } else {
-            Logger.error('auth', 'device_token error', { http: xhr && xhr.status, status: status, body: resp });
+
             error(xhr, status);
           }
         },
@@ -229,11 +192,11 @@
     function refresh(network, success, error) {
       var rt = tokenRefresh();
       if (!rt) {
-        Logger.warn('auth', 'no refresh token');
+
         if (error) error({}, 'no_refresh_token');
         return;
       }
-      Logger.info('auth', 'POST /oauth2/token refresh');
+
       call('POST', API_HOST + '/oauth2/token',
         commonForm('grant_type=refresh_token&refresh_token=' + encodeURIComponent(rt)),
         { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -242,15 +205,15 @@
           if (typeof json === 'string') { try { json = JSON.parse(json); } catch (e) {} }
           if (json && json.access_token) {
             setTokens(json.access_token, json.refresh_token);
-            Logger.info('auth', 'token refreshed');
+
             success(json);
           } else {
-            Logger.error('auth', 'refresh empty response', json);
+
             if (error) error({}, 'empty');
           }
         },
         function (xhr, status) {
-          Logger.error('auth', 'refresh failed', { http: xhr && xhr.status, status: status });
+
           if (error) error(xhr, status);
         },
         10000
@@ -276,24 +239,20 @@
       var url = API_HOST + '/v1' + path + qs;
       var t = tokenAccess();
       if (!t) {
-        Logger.warn('api', 'no token', { path: path });
+
         if (error) error({ status: 401 }, 'no_token');
         return;
       }
-      Logger.debug('api', 'GET ' + path, params);
 
       call('GET', url, false,
         { 'Authorization': 'Bearer ' + t },
         network,
         function (json) {
-          Logger.debug('api', 'GET ' + path + ' ok');
+
           success(json);
         },
         function (xhr, status) {
-          Logger.warn('api', 'GET ' + path + ' err', {
-            http: xhr && xhr.status, status: status,
-            body: (xhr && xhr.responseText || '').slice(0, 200)
-          });
+
           if (xhr && xhr.status === 401 && !_retried) {
             refresh(network, function () {
               api(network, path, params, success, error, true);
@@ -317,7 +276,7 @@
       var url = API_HOST + '/v1' + path;
       var t = tokenAccess();
       if (!t) {
-        Logger.warn('api', 'no token', { path: path });
+
         if (error) error({ status: 401 }, 'no_token');
         return;
       }
@@ -333,14 +292,13 @@
       } else {
         bodyStr = String(body || '');
       }
-      Logger.debug('api', 'POST ' + path, body);
 
       call('POST', url, bodyStr,
         { 'Authorization': 'Bearer ' + t, 'Content-Type': 'application/x-www-form-urlencoded' },
         network,
-        function (json) { Logger.debug('api', 'POST ' + path + ' ok'); success(json); },
+        function (json) {  success(json); },
         function (xhr, status) {
-          Logger.warn('api', 'POST ' + path + ' err', { http: xhr && xhr.status, status: status });
+
           if (xhr && xhr.status === 401 && !_retried) {
             refresh(network, function () {
               apiPost(network, path, body, success, error, true);
@@ -457,15 +415,15 @@
   function notifyDeviceIdentity(network) {
     if (!KP.hasToken()) return;
     var info = detectDeviceInfo();
-    Logger.info('identity', 'sending /device/notify', info);
+
     KP.deviceNotify(network, {
       title:    info.title,
       hardware: info.hardware,
       software: info.software
     }, function (resp) {
-      Logger.info('identity', 'notify ok', resp);
+
     }, function (xhr, status) {
-      Logger.warn('identity', 'notify failed', { http: xhr && xhr.status, status: status });
+
     });
   }
 
@@ -507,84 +465,6 @@
    *   we try a few common attachment patterns)
    */
   /**
-   * BARE-mode diagnostic — fetch the master.m3u8 of the stream we're about to
-   * play and log its key lines (#EXT-X-STREAM-INF for video levels with codecs
-   * and bitrates, #EXT-X-MEDIA for audio tracks). Read-only, doesn't affect
-   * playback. Helps identify whether kinopub is serving HEVC main10 vs AVC,
-   * how many audio tracks, what bitrates, etc.
-   */
-  function dumpStreamManifest(url) {
-    if (!url) return;
-    try {
-      var xhr = new XMLHttpRequest();
-      xhr.open('GET', url, true);
-      xhr.timeout = 5000;
-      xhr.onload = function () {
-        if (xhr.status < 200 || xhr.status >= 300) {
-          Logger.warn('manifest', 'fetch non-2xx', { status: xhr.status, url: url });
-          return;
-        }
-        var body = xhr.responseText || '';
-        // Keep only the diagnostic-relevant lines so we don't flood the log
-        // with thousands of segment URIs.
-        var lines = body.split(/\r?\n/);
-        var keep = [];
-        for (var i = 0; i < lines.length && keep.length < 100; i++) {
-          var l = lines[i];
-          if (!l) continue;
-          if (l.indexOf('#EXT-X-STREAM-INF') === 0 ||
-              l.indexOf('#EXT-X-MEDIA') === 0 ||
-              l.indexOf('#EXT-X-VERSION') === 0 ||
-              l.indexOf('#EXT-X-INDEPENDENT-SEGMENTS') === 0 ||
-              l.indexOf('#EXT-X-MAP') === 0 ||
-              (l.indexOf('#EXTM3U') === 0)) {
-            keep.push(l);
-          } else if (l.indexOf('#EXT-X-STREAM-INF') >= 0 || (i > 0 && lines[i - 1].indexOf('#EXT-X-STREAM-INF') === 0)) {
-            // capture variant playlist URL line right after STREAM-INF
-            keep.push(l);
-          }
-        }
-        Logger.info('manifest', 'master.m3u8', {
-          url:      url,
-          length:   body.length,
-          lineCount: lines.length,
-          keep:     keep
-        });
-      };
-      xhr.onerror   = function () { Logger.warn('manifest', 'fetch error', { url: url }); };
-      xhr.ontimeout = function () { Logger.warn('manifest', 'fetch timeout', { url: url }); };
-      xhr.send();
-    } catch (e) {
-      Logger.warn('manifest', 'dump failed', String(e));
-    }
-  }
-
-  /**
-   * BARE-mode diagnostic — dumps Tizen AVPlayer's view of the stream once it
-   * has parsed metadata. Shows actual codec strings, bitrate, resolution per
-   * video/audio track that the hardware decoder picked up. Use to compare
-   * stable vs crashing streams.
-   */
-  function dumpAvplayTracks(source) {
-    try {
-      if (!window.webapis || !window.webapis.avplay) return;
-      var info  = (typeof window.webapis.avplay.getTotalTrackInfo === 'function')
-                    ? (window.webapis.avplay.getTotalTrackInfo() || []) : [];
-      var state = (typeof window.webapis.avplay.getState === 'function')
-                    ? window.webapis.avplay.getState() : '?';
-      // extra is JSON-encoded codec/bitrate/resolution per track
-      var dump = info.map(function (t) {
-        var ex = {};
-        try { if (t.extra_info) ex = JSON.parse(t.extra_info); } catch (e) { ex = { _raw: t.extra_info }; }
-        return { index: t.index, type: t.type, extra: ex };
-      });
-      Logger.info('avplay', source, { state: state, tracks: dump });
-    } catch (e) {
-      Logger.warn('avplay', 'dump failed', String(e));
-    }
-  }
-
-  /**
    * Monkey-patch Lampa.PlayerVideo.url() to force change_quality=true for our
    * proxy URLs.
    *
@@ -617,13 +497,13 @@
     Lampa.PlayerVideo.url = function (src, change_quality) {
       if (!change_quality && typeof src === 'string' &&
           KP_PROXY_URL && src.indexOf(KP_PROXY_URL) === 0) {
-        Logger.info('player', 'forcing change_quality=true for proxy URL (skip hls.js parse)');
+
         return origUrl.call(this, src, true);
       }
       return origUrl.apply(this, arguments);
     };
     Lampa.PlayerVideo._kp_patched = true;
-    Logger.info('player', 'PlayerVideo.url monkey-patched');
+
   }
 
   /**
@@ -656,27 +536,27 @@
             var j = JSON.parse(xhr.responseText || '{}');
             info = (j.service || '') + ' v' + (j.version || '?');
           } catch (e) {}
-          Logger.info('proxy', 'available', { url: KP_PROXY_URL, info: info, attempt: attempt });
+
         } else {
           kpProxyAvailable = false;
-          Logger.warn('proxy', 'health non-2xx, fallback to HLS2', { status: xhr.status, attempt: attempt });
+
           scheduleProxyRetry(attempt);
         }
       };
       xhr.onerror   = function () {
         kpProxyAvailable = false;
-        Logger.warn('proxy', 'unreachable, fallback to HLS2', { attempt: attempt });
+
         scheduleProxyRetry(attempt);
       };
       xhr.ontimeout = function () {
         kpProxyAvailable = false;
-        Logger.warn('proxy', 'timeout, fallback to HLS2', { attempt: attempt });
+
         scheduleProxyRetry(attempt);
       };
       xhr.send();
     } catch (e) {
       kpProxyAvailable = false;
-      Logger.warn('proxy', 'check failed', { err: String(e), attempt: attempt });
+
       scheduleProxyRetry(attempt);
     }
   }
@@ -730,7 +610,7 @@
       delete kpVoiceSyncDebounce[showId];
       var snap;
       try { snap = getSnapshotFn(); }
-      catch (e) { Logger.warn('voicesync', 'snapshot build failed', String(e)); return; }
+      catch (e) {  return; }
       if (!snap) return;
       snap.ts = Date.now();
       try { snap.device = (Lampa.Platform.get && Lampa.Platform.get()) || 'unknown'; } catch (e) {}
@@ -742,16 +622,14 @@
         xhr.setRequestHeader('Content-Type', 'application/json');
         xhr.onload = function () {
           if (xhr.status >= 200 && xhr.status < 300) {
-            Logger.debug('voicesync', 'push ok', { show: showId, ts: snap.ts });
-          } else {
-            Logger.warn('voicesync', 'push non-2xx', { show: showId, status: xhr.status });
+
           }
         };
         xhr.onerror = xhr.ontimeout = function () {
-          Logger.warn('voicesync', 'push failed', { show: showId });
+
         };
         xhr.send(JSON.stringify(snap));
-      } catch (e) { Logger.warn('voicesync', 'push throw', String(e)); }
+      } catch (e) {  }
     }, KP_VOICE_SYNC_DEBOUNCE_MS);
   }
 
@@ -782,19 +660,15 @@
       if (snap.voice_key)        c.voice_key = snap.voice_key;
       if (snap.voices_by_season) c.voices_by_season = snap.voices_by_season;
       Lampa.Storage.set('online_choice_kpapi', data);
-    } catch (e) { Logger.warn('voicesync', 'apply choice failed', String(e)); }
+    } catch (e) {  }
     try {
       if (snap.episodes && typeof snap.episodes === 'object') {
         var em = Lampa.Storage.cache('kp_episode_voice', 5000, {});
         Object.keys(snap.episodes).forEach(function (h) { em[h] = snap.episodes[h]; });
         Lampa.Storage.set('kp_episode_voice', em);
       }
-    } catch (e) { Logger.warn('voicesync', 'apply episodes failed', String(e)); }
-    Logger.info('voicesync', 'snapshot applied', {
-      show: showId,
-      season_voices: Object.keys(snap.voices_by_season || {}).length,
-      episodes: Object.keys(snap.episodes || {}).length
-    });
+    } catch (e) {  }
+
   }
 
   function kpVoiceSyncOnFull(movieId) {
@@ -856,9 +730,6 @@
   function buildVoiceSwapCallback(label, key, url, element, choice, voiceoversRef, showId) {
     return function (item) {
       var swapUrl = (item && item.url) || url;
-      Logger.info('voice', 'in-player switch', {
-        label: label, key: key, url: (swapUrl || '').slice(0, 80) + '...'
-      });
 
       // ── Persist voice choice per-(series, season) ──────────────────────
       try {
@@ -870,7 +741,7 @@
             choice.voices_by_season[choice.season] = key;
           }
         }
-      } catch (e) { Logger.warn('voice', 'persist choice failed', String(e)); }
+      } catch (e) {  }
 
       // ── Update kp_episode_voice (per-episode watched-voice memory) so the
       // chip on the card behind the player flips to reflect the new voice ─
@@ -880,7 +751,7 @@
           watchedMap[element.timeline_hash] = key;
           Lampa.Storage.set('kp_episode_voice', watchedMap);
         }
-      } catch (e) { Logger.warn('voice', 'episode-voice persist failed', String(e)); }
+      } catch (e) {  }
 
       // v1.0.66: push voice-sync to VPS (debounced)
       try { if (showId) kpVoiceSyncOnChange(showId); } catch (vse) {}
@@ -906,7 +777,7 @@
             vo.enabled = match;
           }
         }
-      } catch (e) { Logger.warn('voice', 'voiceovers selected sync failed', String(e)); }
+      } catch (e) {  }
 
       // ── Soft swap (Lampa-native quality-change pattern) ────────────────
       // destroy(true) + url(newUrl, true) called synchronously — same as
@@ -937,12 +808,12 @@
         // tracks) — Tizen briefly re-inits audio path on each, producing a
         // second spinner cycle ~1 sec after canplay.
         pendingVoice = null;
-        Logger.info('voice', 'soft-swap fired', { url: (swapUrl || '').slice(0, 80) + '...' });
+
       } catch (e) {
-        Logger.warn('voice', 'soft-swap failed, falling back to full restart', String(e));
+
         try {
           Lampa.Player.play({ url: swapUrl, title: (work && work.title) || '' });
-        } catch (ee) { Logger.warn('voice', 'fallback play failed', String(ee)); }
+        } catch (ee) {  }
       }
 
       // ── Force-update the .player-panel__next-episode-name DOM. Lampa
@@ -972,235 +843,6 @@
       // chip refresh here — destroy handler covers both cases below.
       voiceChangedInPlayer = true;
     };
-  }
-
-  /**
-   * BLOB-TEST: Parse a kinopub HLS4 master.m3u8 into structured pieces.
-   * Returns { audioGroups: { groupId: [{name,lang,deflt,uri,attrs}] },
-   *           subtitlesGroups: { groupId: [...] },
-   *           streamInfs: [{attrs, audioGroup, subsGroup, videoUri}] }
-   */
-  function parseHls4Master(text) {
-    var lines = text.split(/\r?\n/);
-    var audioGroups = {};
-    var subtitlesGroups = {};
-    var streamInfs = [];
-    for (var i = 0; i < lines.length; i++) {
-      var l = lines[i];
-      if (!l) continue;
-      if (l.indexOf('#EXT-X-MEDIA:') === 0) {
-        var attrs = parseAttrs(l.substring('#EXT-X-MEDIA:'.length));
-        var entry = {
-          name: attrs.NAME || '',
-          lang: attrs.LANGUAGE || '',
-          deflt: attrs.DEFAULT === 'YES',
-          uri: attrs.URI || '',
-          attrs: attrs
-        };
-        if (attrs.TYPE === 'AUDIO') {
-          var g = attrs['GROUP-ID'] || 'audio';
-          (audioGroups[g] = audioGroups[g] || []).push(entry);
-        } else if (attrs.TYPE === 'SUBTITLES') {
-          var sg = attrs['GROUP-ID'] || 'sub';
-          (subtitlesGroups[sg] = subtitlesGroups[sg] || []).push(entry);
-        }
-      } else if (l.indexOf('#EXT-X-STREAM-INF:') === 0) {
-        var sattrs = parseAttrs(l.substring('#EXT-X-STREAM-INF:'.length));
-        // next non-empty non-comment line is the variant URI
-        var uri = '';
-        for (var j = i + 1; j < lines.length; j++) {
-          var n = (lines[j] || '').trim();
-          if (n && n.charAt(0) !== '#') { uri = n; break; }
-        }
-        streamInfs.push({
-          attrs: sattrs,
-          audioGroup: sattrs.AUDIO || '',
-          subsGroup: sattrs.SUBTITLES || '',
-          videoUri: uri,
-          resolution: sattrs.RESOLUTION || '',
-          bandwidth: parseInt(sattrs.BANDWIDTH || '0', 10) || 0,
-          codecs: sattrs.CODECS || ''
-        });
-      }
-    }
-    return {
-      audioGroups: audioGroups,
-      subtitlesGroups: subtitlesGroups,
-      streamInfs: streamInfs
-    };
-  }
-
-  /**
-   * Parse a #EXT-X-MEDIA / #EXT-X-STREAM-INF attribute line:
-   *   "TYPE=AUDIO,GROUP-ID=\"audio2160\",NAME=\"foo\",LANGUAGE=\"rus\",..."
-   * into { TYPE: 'AUDIO', 'GROUP-ID': 'audio2160', NAME: 'foo', ... }.
-   * Handles quoted strings (which may contain commas) correctly.
-   */
-  function parseAttrs(s) {
-    var out = {};
-    var i = 0;
-    var n = s.length;
-    while (i < n) {
-      // read key
-      var keyStart = i;
-      while (i < n && s.charAt(i) !== '=') i++;
-      var key = s.substring(keyStart, i).trim();
-      if (i >= n) break;
-      i++; // skip '='
-      // read value (quoted or until comma)
-      var valStart, valEnd;
-      if (s.charAt(i) === '"') {
-        i++;
-        valStart = i;
-        while (i < n && s.charAt(i) !== '"') i++;
-        valEnd = i;
-        if (i < n) i++; // skip closing "
-      } else {
-        valStart = i;
-        while (i < n && s.charAt(i) !== ',') i++;
-        valEnd = i;
-      }
-      out[key] = s.substring(valStart, valEnd);
-      // skip ','
-      while (i < n && (s.charAt(i) === ',' || s.charAt(i) === ' ')) i++;
-    }
-    return out;
-  }
-
-  /**
-   * BLOB-TEST: Build a reduced master.m3u8 with just one audio per group
-   * (the chosen voice) + all video stream-infs. No subtitles, no I-FRAME.
-   * Returns text suitable for blob: or data: URL wrapping.
-   *
-   * v1.0.29-data-test: simpler variant — only 1 stream-inf for the highest
-   * available resolution (no ABR), 1 audio MEDIA, ASCII-only NAME (no Cyrillic),
-   * to rule out parser quirks in Tizen AVPlayer.
-   *
-   * @param {Object} parsed     - output of parseHls4Master
-   * @param {Number} voiceIndex - 1-based voice number to keep (matches '01.', '02.' prefix in NAME)
-   */
-  function buildReducedMaster(parsed, voiceIndex) {
-    var out = ['#EXTM3U', '#EXT-X-VERSION:4', '#EXT-X-INDEPENDENT-SEGMENTS'];
-
-    // Pick best (highest-bandwidth) stream-inf only — strip ABR.
-    var bestStreamInf = null;
-    parsed.streamInfs.forEach(function (s) {
-      if (!s.videoUri) return;
-      if (!bestStreamInf || s.bandwidth > bestStreamInf.bandwidth) bestStreamInf = s;
-    });
-    if (!bestStreamInf) return out.join('\n') + '\n'; // nothing to emit
-
-    // Pick the audio entry from the matching audioGroup of the best stream-inf.
-    var groupId = bestStreamInf.audioGroup;
-    var entries = parsed.audioGroups[groupId] || [];
-    var pickedEntry = null;
-    var prefix = (voiceIndex < 10 ? '0' : '') + voiceIndex + '.';
-    for (var k = 0; k < entries.length; k++) {
-      if (entries[k].name && entries[k].name.indexOf(prefix) === 0) {
-        pickedEntry = entries[k];
-        break;
-      }
-    }
-    if (!pickedEntry) {
-      for (var k2 = 0; k2 < entries.length; k2++) {
-        if (entries[k2].deflt) { pickedEntry = entries[k2]; break; }
-      }
-    }
-    if (!pickedEntry && entries.length) pickedEntry = entries[0];
-    if (!pickedEntry) return out.join('\n') + '\n';
-
-    // Use ASCII-only constants for GROUP-ID/NAME/LANGUAGE to keep parser happy
-    // (some Tizen AVPlayer revisions choke on non-ASCII attribute values).
-    var simpleGroupId = 'aud';
-    var simpleName    = 'Voice ' + voiceIndex;
-    out.push('#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="' + simpleGroupId +
-             '",NAME="' + simpleName +
-             '",LANGUAGE="' + (pickedEntry.lang || 'und') +
-             '",DEFAULT=YES,AUTOSELECT=YES,URI="' + pickedEntry.uri + '"');
-
-    // Single stream-inf referencing the audio group above.
-    var parts = [];
-    if (bestStreamInf.bandwidth)  parts.push('BANDWIDTH=' + bestStreamInf.bandwidth);
-    if (bestStreamInf.resolution) parts.push('RESOLUTION=' + bestStreamInf.resolution);
-    if (bestStreamInf.codecs)     parts.push('CODECS="' + bestStreamInf.codecs + '"');
-    if (bestStreamInf.attrs['FRAME-RATE']) parts.push('FRAME-RATE=' + bestStreamInf.attrs['FRAME-RATE']);
-    parts.push('AUDIO="' + simpleGroupId + '"');
-    out.push('#EXT-X-STREAM-INF:' + parts.join(','));
-    out.push(bestStreamInf.videoUri);
-
-    return out.join('\n') + '\n';
-  }
-
-  /**
-   * BLOB-TEST: Fetch master.m3u8, build reduced manifest, wrap in blob: URL.
-   * Calls cb(blobUrl, dataUrl, reducedText) on success, cb(null, null, null) on failure.
-   */
-  function fetchAndReduceMaster(masterUrl, voiceIndex, cb) {
-    Logger.info('blob-test', 'fetching master', { url: masterUrl, voiceIndex: voiceIndex });
-    try {
-      var xhr = new XMLHttpRequest();
-      xhr.open('GET', masterUrl, true);
-      xhr.timeout = 8000;
-      xhr.onload = function () {
-        if (xhr.status < 200 || xhr.status >= 300) {
-          Logger.warn('blob-test', 'fetch non-2xx', { status: xhr.status });
-          cb(null, null, null);
-          return;
-        }
-        try {
-          var parsed = parseHls4Master(xhr.responseText || '');
-          var audioGroupCount = Object.keys(parsed.audioGroups).length;
-          var firstGroupSize = audioGroupCount ? parsed.audioGroups[Object.keys(parsed.audioGroups)[0]].length : 0;
-          Logger.info('blob-test', 'parsed master', {
-            audioGroups: audioGroupCount,
-            voicesPerGroup: firstGroupSize,
-            streamInfs: parsed.streamInfs.length,
-            subtitleGroups: Object.keys(parsed.subtitlesGroups).length
-          });
-          var reduced = buildReducedMaster(parsed, voiceIndex);
-          // Log full reduced master content (it's small now — single stream-inf,
-          // single audio rendition). Helps verify syntactic validity.
-          Logger.info('blob-test', 'built reduced master', {
-            length: reduced.length,
-            full: reduced
-          });
-          var blobUrl = null;
-          var dataUrl = null;
-          try {
-            var blob = new Blob([reduced], { type: 'application/vnd.apple.mpegurl' });
-            blobUrl = URL.createObjectURL(blob);
-            Logger.info('blob-test', 'blob URL created', { blobUrl: blobUrl });
-          } catch (e) {
-            Logger.warn('blob-test', 'blob creation failed', String(e));
-          }
-          try {
-            // v1.0.29-data-test: try base64 form — some players are pickier.
-            // Use unescape(encodeURIComponent(...)) → btoa to handle non-ASCII safely.
-            var b64 = '';
-            try { b64 = btoa(unescape(encodeURIComponent(reduced))); } catch (e) {}
-            if (b64) {
-              dataUrl = 'data:application/vnd.apple.mpegurl;base64,' + b64;
-              Logger.info('blob-test', 'data URL ready (base64)', { length: dataUrl.length });
-            } else {
-              dataUrl = 'data:application/vnd.apple.mpegurl,' + encodeURIComponent(reduced);
-              Logger.info('blob-test', 'data URL ready (urlencoded)', { length: dataUrl.length });
-            }
-          } catch (e) {
-            Logger.warn('blob-test', 'data URL failed', String(e));
-          }
-          cb(blobUrl, dataUrl, reduced);
-        } catch (e) {
-          Logger.warn('blob-test', 'parse/build failed', String(e));
-          cb(null, null, null);
-        }
-      };
-      xhr.onerror   = function () { Logger.warn('blob-test', 'xhr error'); cb(null, null, null); };
-      xhr.ontimeout = function () { Logger.warn('blob-test', 'xhr timeout'); cb(null, null, null); };
-      xhr.send();
-    } catch (e) {
-      Logger.warn('blob-test', 'fetch setup failed', String(e));
-      cb(null, null, null);
-    }
   }
 
   // Lampa exposes real backend setters on tracks-event entries; its hls.js
@@ -1250,16 +892,13 @@
    */
   var nextLabelObserver = null;
   function setupNextEpisodeLabelOverride() {
-    if (KP_BARE_MODE) {
-      Logger.info('player-ui', 'BARE mode — skipping next-episode-name override');
-      return;
-    }
+
     cleanupNextEpisodeLabelOverride(); // ensure single instance
 
     setTimeout(function () {
       var el = document.querySelector('.player-panel__next-episode-name');
       if (!el) {
-        Logger.warn('player-ui', '.player-panel__next-episode-name not found in DOM (Lampa version may differ)');
+
         return;
       }
 
@@ -1281,9 +920,9 @@
         nextLabelObserver.observe(el, {
           childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ['class']
         });
-        Logger.info('player-ui', 'next-episode-name override active', { label: currentVoiceLabel });
+
       } catch (e) {
-        Logger.warn('player-ui', 'MutationObserver setup failed', String(e));
+
       }
     }, 150);
   }
@@ -1324,10 +963,7 @@
    * Both player paths therefore land on HLS2.
    */
   function preferredFormat() {
-    if (KP_BLOB_TEST) {
-      // Legacy diagnostic — see KP_BLOB_TEST flag.
-      return 'hls4';
-    }
+
     if (kpProxyAvailable === true) {
       // Proxy is up — request HLS4 from kinopub. Proxy will reduce it
       // to a single-audio master before player sees it.
@@ -1342,7 +978,7 @@
     var resolved = 'hls2';
     var key = player + '|' + resolved;
     if (lastAutoFormatLogKey !== key) {
-      Logger.info('format', 'auto resolved', { player: player || '(default)', format: resolved });
+
       lastAutoFormatLogKey = key;
     }
     return resolved;
@@ -1377,11 +1013,7 @@
     var t  = (a.type   && a.type.title)   || '';
     var au = (a.author && a.author.title) || '';
     var c  = audioCodec(a);
-    // v1.0.33-debug: include audio.index so codec-twins (same lang|type|
-    // author|codec but different kinopub index — e.g. DOC s1e04 has audio
-    // 03 and 04 both "Многоголосый 1W (RUS) AAC") stay DISTINCT in filter
-    // sidebar + storage. When debug ends, restore production behaviour
-    // (drop the index suffix → codec-twins collapse into a single entry).
+    // Retain the service index to distinguish otherwise identical audio tracks.
     var idx = (typeof a.index === 'number') ? a.index : '';
     return (a.lang || '') + '|' + t + '|' + au + '|' + c + '|' + idx;
   }
@@ -1873,58 +1505,51 @@
     var done = function (ok, name) { try { cb && cb(!!ok, name || ''); } catch (e) {} };
 
     if (!force && Lampa.Storage.get('kp_region_set', '') === '1') {
-      Logger.debug('region', 'already set, skipping');
+
       return done(true, Lampa.Storage.get('kp_region_name', ''));
     }
     if (!KP.hasToken()) {
-      Logger.warn('region', 'no token, skipping');
+
       return done(false);
     }
 
     var net = new Lampa.Reguest();
-    Logger.info('region', 'setup begin' + (force ? ' (forced)' : ''));
 
     KP.deviceInfo(net, function (info) {
       // server can return { device: {...} } OR flat { id, hardware, ... }
       var device = (info && info.device) ? info.device : info;
       var deviceId = device && (device.id || device.hardware);
       if (!deviceId) {
-        Logger.error('region', 'no device id in /device/info', info);
+
         return done(false);
       }
-      Logger.info('region', 'device id', { id: deviceId });
 
       KP.serverLocations(net, function (locs) {
         var items = (locs && (locs.items || locs.locations)) || (Array.isArray(locs) ? locs : []);
         if (!items.length) {
-          Logger.warn('region', 'no server locations available', locs);
+
           return done(false);
         }
-        Logger.debug('region', 'available locations', items.map(function (l) {
-          return { id: l.id, location: l.location, name: l.name };
-        }));
 
         var pick = pickPreferredLocation(items);
         if (!pick) return done(false);
-
-        Logger.info('region', 'picking location', { id: pick.id, name: pick.name, location: pick.location });
 
         KP.saveDeviceSettings(net, deviceId, { serverLocation: pick.id }, function () {
           Lampa.Storage.set('kp_region_set', '1');
           Lampa.Storage.set('kp_region_name', pick.name || pick.location || '');
           Lampa.Storage.set('kp_region_id', String(pick.id));
-          Logger.info('region', 'serverLocation applied', { id: pick.id });
+
           done(true, pick.name || pick.location || '');
         }, function (xhr, status) {
-          Logger.error('region', 'saveDeviceSettings failed', { http: xhr && xhr.status, status: status });
+
           done(false);
         });
       }, function (xhr, status) {
-        Logger.error('region', 'list locations failed', { http: xhr && xhr.status, status: status });
+
         done(false);
       });
     }, function (xhr, status) {
-      Logger.error('region', 'deviceInfo failed', { http: xhr && xhr.status, status: status });
+
       done(false);
     });
   }
@@ -1948,11 +1573,11 @@
       auth_state.modalOpen = false;
       try { Lampa.Modal.close(); } catch (e) {}
     }
-    Logger.info('auth', 'modal closed', { reason: reason || 'manual' });
+
   }
 
   function openAuthModal(onSuccess) {
-    Logger.info('auth', 'starting device flow');
+
     auth_state.network = new Lampa.Reguest();
 
     var modal = $(
@@ -1980,7 +1605,7 @@
     // Lampa's activity-toggle close it as a side effect — same trick filmix uses.
     function showModal() {
       if ($('.modal').length) {
-        Logger.warn('auth', 'modal already exists, skipping open');
+
         return;
       }
       var prevController = (Lampa.Controller.enabled() || {}).name || 'content';
@@ -2023,13 +1648,13 @@
           // a friendly name instead of three "unknown".
           notifyDeviceIdentity(new Lampa.Reguest());
           if (onSuccess) {
-            try { onSuccess(); } catch (e) { Logger.error('auth', 'onSuccess threw', String(e)); }
+            try { onSuccess(); } catch (e) {  }
           } else {
             try {
               var active = Lampa.Activity.active();
               if (active) Lampa.Activity.replace(active);
             } catch (e) {
-              Logger.warn('auth', 'activity replace failed after auth', String(e));
+
             }
           }
         }, function () {
@@ -2064,13 +1689,13 @@
     catch (e) { searchNonLetters = /[^a-z0-9\u00c0-\u02ff\u0370-\u1fff\u2c00-\ua7ff\uac00-\ud7af\uf900-\ufdff]/g; }
 
     if (!KP.hasToken()) {
-      Logger.info('source', 'no token, opening auth modal');
+
       openAuthModal(function () {
         // Re-trigger the activity so the new token is used.
         try {
           var active = Lampa.Activity.active();
           if (active) Lampa.Activity.replace(active);
-        } catch (e) { Logger.warn('source', 'replace after auth failed', String(e)); }
+        } catch (e) {  }
       });
       component.loading(false);
       return;
@@ -2079,7 +1704,7 @@
     /* ---------- public API expected by component ---------- */
 
     this.search = function (_object_, similar) {
-      Logger.info('source', 'search() with similar', similar && similar[0] && similar[0].id);
+
       object = _object_;
       if (similar && similar[0] && similar[0].id) this.find(similar[0].id);
     };
@@ -2096,15 +1721,6 @@
       network.clear();
       searchWithFallbacks(fallbackQueries(query, typeFilter), generation, function (json) {
         var items = (json && json.items) || [];
-        Logger.info('source', 'search ok', { count: items.length });
-
-        if (items.length) {
-          // log top-5 raw candidates so we can see what kinopub actually returned
-          var preview = items.slice(0, 5).map(function (c) {
-            return { id: c.id, title: c.title, year: c.year, type: c.type, imdb: c.imdb };
-          });
-          Logger.debug('source', 'top candidates', preview);
-        }
 
         if (generation !== searchGeneration) return;
         var trusted = trustedMatches(items);
@@ -2116,12 +1732,12 @@
         if (parts.length) {
           // TMDB folds later anime parts into one show (JoJo 2012 → season 6
           // "Steel Ball Run", 2026); kinopub lists them as separate items.
-          Logger.info('source', 'searching later season parts', parts);
+
           searchSeasonParts(parts, generation, function (extras) {
             if (generation !== searchGeneration) return;
             extras = extras.filter(function (c) { return !card || c.id !== card.id; });
             if (!extras.length) return openMatch(self, card, items);
-            Logger.info('source', 'season parts found, showing choice', { count: extras.length });
+
             waitSimilars = true;
             component.similars(extras.concat(card ? [card] : []).map(adaptSimilar));
             component.loading(false);
@@ -2130,7 +1746,7 @@
         }
         openMatch(self, card, items);
       }, function (xhr, status) {
-        Logger.error('source', 'search error', { http: xhr && xhr.status, status: status });
+
         notifyFailure('search', xhr);
         component.doesNotAnswer();
       });
@@ -2290,7 +1906,7 @@
       next(0, 1);
     }
 
-    // The logger is a no-op in this build; tell the viewer why nothing shows.
+    // Explain request failures in the interface.
     function notifyFailure(stage, xhr, e) {
       var detail = xhr ? 'HTTP ' + (xhr.status || 0) : (e ? String(e && e.message || e).slice(0, 80) : '');
       try { Lampa.Noty.show('KinoPub: ' + stage + (detail ? ' (' + detail + ')' : '')); } catch (ignore) {}
@@ -2298,16 +1914,16 @@
 
     function openMatch(self, card, items) {
         if (card) {
-          Logger.info('source', 'matched card', { id: card.id, title: card.title, year: card.year, type: card.type });
+
           self.find(card.id);
         } else if (items.length) {
           var relevant = relevantSimilars(items);
-          Logger.warn('source', 'no exact match, showing similars', { count: items.length, relevant: relevant.length });
+
           waitSimilars = true;
           component.similars((relevant.length ? relevant : rankedSimilars(items)).map(adaptSimilar));
           component.loading(false);
         } else {
-          Logger.warn('source', 'nothing found');
+
           component.doesNotAnswer();
         }
     }
@@ -2348,13 +1964,13 @@
 
     this.find = function (id) {
       var self = this;
-      Logger.info('source', 'find() id=' + id);
+
       var generation = ++searchGeneration;
       network.clear();
       KP.item(network, id, function (json) {
         if (generation !== searchGeneration) return;
         if (!json || !json.item) {
-          Logger.warn('source', 'item empty', json);
+
           notifyFailure('empty', null);
           component.doesNotAnswer();
           return;
@@ -2363,13 +1979,13 @@
           success(json.item);
           component.loading(false);
         } catch (e) {
-          Logger.error('source', 'parse error', { msg: String(e), stack: String(e && e.stack).slice(0, 600) });
+
           notifyFailure('parse', null, e);
           component.doesNotAnswer();
         }
       }, function (xhr, status) {
         if (generation !== searchGeneration) return;
-        Logger.error('source', 'find error', { http: xhr && xhr.status, status: status });
+
         notifyFailure('item', xhr);
         component.doesNotAnswer();
       });
@@ -2378,7 +1994,7 @@
     this.extendChoice = function (saved) { Lampa.Arrays.extend(choice, saved, true); };
 
     this.reset = function () {
-      Logger.debug('source', 'reset');
+
       component.reset();
       choice = { season: 0, voice: 0, voice_name: '' };
       if (raw) {
@@ -2389,7 +2005,7 @@
     };
 
     this.filter = function (type, a, b) {
-      Logger.debug('source', 'filter change', { type: a.stype, index: b.index });
+
       choice[a.stype] = b.index;
       if (a.stype === 'voice') {
         choice.voice_name = filterItems.voice[b.index] || '';
@@ -2403,7 +2019,7 @@
             choice.voices_by_season[choice.season] = choice.voice_key;
           }
         }
-        Logger.info('voice', 'user picked', { season: choice.season, name: choice.voice_name, key: choice.voice_key });
+
         // v1.0.66: push voice-sync to VPS (debounced)
         try { kpVoiceSyncOnChange(object.movie.id); } catch (e) {}
       }
@@ -2413,7 +2029,7 @@
     };
 
     this.destroy = function () {
-      Logger.debug('source', 'destroy');
+
       searchGeneration++;
       network.clear();
       raw = null;
@@ -2441,27 +2057,7 @@
     }
 
     function success(item) {
-      Logger.info('source', 'item loaded', {
-        id: item.id, type: item.type,
-        seasons: (item.seasons || []).length,
-        videos:  (item.videos || []).length
-      });
-      // Dump first audio entry verbatim — helps diagnose missing label fields
-      // (e.g. "(AC3)" suffix kinopub UI shows but our parser drops).
-      try {
-        var firstAudios = null;
-        if (item.seasons && item.seasons.length && item.seasons[0].episodes && item.seasons[0].episodes.length) {
-          firstAudios = item.seasons[0].episodes[0].audios;
-        } else if (item.videos && item.videos.length) {
-          firstAudios = item.videos[0].audios;
-        }
-        if (firstAudios && firstAudios.length) {
-          Logger.debug('source', 'sample audio entry [0]', firstAudios[0]);
-          if (firstAudios.length > 1) {
-            Logger.debug('source', 'sample audio entry [1]', firstAudios[1]);
-          }
-        }
-      } catch (e) { Logger.warn('source', 'audio sample dump failed', String(e)); }
+
       raw = item;
       extractData(item);
       buildFilter();
@@ -2489,7 +2085,6 @@
       return order.map(function (k) { return voiceMap[k]; });
     }
 
-
     function extractData(item) {
       extract = { type: 'movie', seasons: [], movie: null };
 
@@ -2516,17 +2111,7 @@
           };
         });
 
-        // Per-season voice count for diagnostics — actual filter list is
-        // computed on demand in buildFilter() based on currently chosen season.
-        var perSeasonVoices = extract.seasons.map(function (s) {
-          return voiceListFromAudios(s.episodes.map(function (ep) { return ep.audios; })).length;
-        });
-        Logger.debug('source', 'extracted serial', {
-          seasons: extract.seasons.length,
-          totalEpisodes: extract.seasons.reduce(function (n, s) { return n + s.episodes.length; }, 0),
-          voicesPerSeason: perSeasonVoices
-        });
-      } else if (hasVideos) {
+        } else if (hasVideos) {
         extract.type = 'movie';
         var v = item.videos[0];
         extract.movie = {
@@ -2535,14 +2120,6 @@
           subtitles: v.subtitles || []
         };
 
-        Logger.debug('source', 'extracted movie', {
-          files: extract.movie.files.length,
-          audios: extract.movie.audios.length,
-          subs: extract.movie.subtitles.length,
-          voices: voiceListFromAudios([v.audios]).length
-        });
-      } else {
-        Logger.warn('source', 'no playable structure in item', { id: item.id, type: item.type });
       }
     }
 
@@ -2606,8 +2183,8 @@
       // voice switch. Without this, the sidebar shows stale "Озвучка: ..."
       // because choice.voice_key was mutated externally by buildVoiceSwapCallback.
       window._kpRefreshFilterAndChips = function () {
-        try { buildFilter(); } catch (e) { Logger.warn('voice', 'refresh buildFilter failed', String(e)); }
-        try { append(filtered()); } catch (e) { Logger.warn('voice', 'refresh append failed', String(e)); }
+        try { buildFilter(); } catch (e) {  }
+        try { append(filtered()); } catch (e) {  }
         try { setTimeout(refreshAllKpVoiceChips, 50); } catch (e) {}
       };
     }
@@ -2662,7 +2239,7 @@
       var allowDefaultAudio = audioIndex === 1;
       var stream = pickStream(element.kp.files, fmt, target, allowDefaultAudio, audioIndex);
       if (!stream) {
-        Logger.warn('source', 'no stream picked', { kind: element.kp.kind, fmt: fmt });
+
         return null;
       }
       return stream;
@@ -2758,15 +2335,7 @@
       // before the playlist loop overwrites pendingVoice) can read the
       // CLICKED item's voice index without depending on pendingVoice.
       play._voiceIdx = voiceIdx;
-      if (KP_BARE_MODE) {
-        // BARE mode: do NOT set play.voiceovers, play.translate, pendingVoice
-        // or currentVoiceLabel. Lampa receives a vanilla play-element. Voice
-        // selection from the filter still affects WHICH stream URL we pass
-        // (stream.url is built from choice.voice_key earlier), but no
-        // post-play track manipulation happens.
-        pendingVoice = null;
-        currentVoiceLabel = '';
-      } else {
+      {
         pendingVoice = (voiceIdx >= 0)
           ? { idx: voiceIdx, index: Number(audios[voiceIdx].index) || voiceIdx + 1,
               viaUrl: stream.audioInUrl, lang: audios[voiceIdx].lang, codec: audioCodec(audios[voiceIdx]), channels: audios[voiceIdx].channels, count: audios.length, label: pickedLabel,
@@ -2848,34 +2417,23 @@
       play.error = function (work, cb) {
         var nxt = nextFallbackUrl(element, tried, !play._kpVoice || play._kpVoice.index === 1, play._kpVoice && play._kpVoice.index);
         if (!nxt) {
-          Logger.warn('player', 'no fallback URLs left', { tried: Object.keys(tried).length });
+
           Lampa.Noty.show('Не удалось воспроизвести выбранную озвучку. Попробуйте другой формат потока.');
           return;
         }
         tried[nxt.url] = true;
         work._kpFormat = nxt.fmt;
         if (work._kpVoice) work._kpVoice.viaUrl = nxt.audioInUrl;
-        Logger.warn('player', 'falling back to ' + nxt.fmt, { url: nxt.url, q: nxt.q });
+
         Lampa.Noty.show(Lampa.Lang.translate('kp_fallback') + ': ' + nxt.fmt);
         if (cb) cb(nxt.url);
       };
 
-      Logger.debug('player', 'play-element built', {
-        title:    play.title,
-        url:      play.url,
-        q:        stream.currentQuality,
-        voiceIdx: voiceIdx,
-        voice:    pickedLabel,
-        voicesAvailable: audios.length,
-        player:   player || '(default)',
-        subs:     subsAttached,
-        subsAvailable: (element.kp.subtitles || []).length
-      });
       return play;
     }
 
     function append(items) {
-      Logger.debug('source', 'append items', { count: items.length });
+
       component.reset();
       component.draw(items, {
         similars: waitSimilars,
@@ -2918,18 +2476,11 @@
               var watchedMap = Lampa.Storage.cache('kp_episode_voice', 5000, {});
               watchedMap[item.timeline_hash] = pendingVoice.key;
               Lampa.Storage.set('kp_episode_voice', watchedMap);
-              Logger.debug('voice', 'remembered for episode', {
-                hash: item.timeline_hash, key: pendingVoice.key
-              });
-            } catch (e) { Logger.warn('voice', 'remember failed', String(e)); }
+
+            } catch (e) {  }
           }
 
           if (playlist.length > 1) play.playlist = playlist;
-          Logger.info('player', 'launching', { url: play.url, playlist: playlist.length, title: play.title });
-          // v1.0.29-diag: always dump manifest (was BARE-only). Need to see HLS2
-          // master content — if it has #EXT-X-MEDIA AUDIO entries we can use
-          // setSelectTrack/hls.audioTrack (Phase B on HLS2) without restart.
-          dumpStreamManifest(play.url);
 
           if (kpProxyAvailable === true) {
             // Proxy is reachable — route the kinopub HLS4 master through it.
@@ -2957,11 +2508,6 @@
             var proxyUrl = proxyUrlFor(originalUrl, voiceOneBased);
             delete play.quality;
             play.url = proxyUrl;
-            Logger.info('proxy', 'launching via manifest-proxy', {
-              voice: voiceOneBased,
-              proxyHost: KP_PROXY_URL,
-              originalHost: (function(){ try { return new URL(originalUrl).host; } catch(e){ return '?'; } })()
-            });
 
             // ── v1.0.38: Wrap EVERY playlist entry, not just the clicked one ──
             // Lampa next/prev episode navigation in player picks the next
@@ -3005,37 +2551,14 @@
                   ple.url = pleProxyUrl;
                 }
               }
-              Logger.debug('proxy', 'playlist wrapped', { count: playlist.length, voice: voiceOneBased });
+
             } catch (ple_err) {
-              Logger.warn('proxy', 'playlist wrap failed', String(ple_err));
+
             }
 
             Lampa.Player.play(play);
             Lampa.Player.playlist(playlist);
             if (item.mark) item.mark();
-            return;
-          }
-
-          if (KP_BLOB_TEST) {
-            // (Legacy diagnostic — see KP_BLOB_TEST flag above.)
-            var clickedVoiceIdxBT = (play && typeof play._voiceIdx === 'number') ? play._voiceIdx : -1;
-            var voiceOneBasedBT = (clickedVoiceIdxBT >= 0) ? (clickedVoiceIdxBT + 1) : 1;
-            var originalUrlBT = play.url;
-            fetchAndReduceMaster(originalUrlBT, voiceOneBasedBT, function (blobUrl, dataUrl) {
-              delete play.quality;
-              if (dataUrl) {
-                play.url = dataUrl;
-                Logger.info('blob-test', 'launching with data URL', { length: dataUrl.length });
-              } else if (blobUrl) {
-                play.url = blobUrl;
-                Logger.info('blob-test', 'launching with blob URL', { blob: blobUrl });
-              } else {
-                play.url = originalUrlBT;
-              }
-              Lampa.Player.play(play);
-              Lampa.Player.playlist(playlist);
-              if (item.mark) item.mark();
-            });
             return;
           }
 
@@ -3191,7 +2714,7 @@
         filter.render().find('.simple-button.filter--back').each(function () {
           this.style.setProperty('display', 'none', 'important');
         });
-      } catch (e) { Logger.warn('filter-style', 'inline override failed', String(e)); }
+      } catch (e) {  }
       scroll.body().addClass('torrent-list');
       scroll.minus(files.render().find('.explorer__files-head'));
       this.search();
@@ -3201,7 +2724,7 @@
       try {
         return new sources[balanser](this, object);
       } catch (e) {
-        Logger.error('component', 'createSource', String(e));
+
         return null;
       }
     };
@@ -3218,7 +2741,7 @@
         this.extendChoice();
         var q = object.search || object.movie.original_title || object.movie.original_name ||
                 object.movie.title || object.movie.name;
-        Logger.info('component', 'find query=' + q);
+
         source.searchByTitle(object, q);
       }
     };
@@ -3654,7 +3177,7 @@
                   onBack: function () { Lampa.Controller.toggle(enabled); },
                   onSelect: function (b) {
                     formatOverride = b.fmt || null;
-                    Logger.info('format', 'override set', { fmt: formatOverride });
+
                     Lampa.Controller.toggle(enabled);
                     params.html.trigger('hover:enter');
                   }
@@ -3957,7 +3480,7 @@
     if (Lampa.Storage.get(KEY_FORMAT, '') === 'http') Lampa.Storage.set(KEY_FORMAT, 'auto');
 
     if (!Lampa.SettingsApi) {
-      Logger.warn('settings', 'Lampa.SettingsApi unavailable on this build, skipping settings');
+
       return;
     }
 
@@ -4006,7 +3529,7 @@
       field: { name: Lampa.Lang.translate('kp_set_logout'), description: Lampa.Lang.translate('kp_set_logout_descr') },
       onChange: function () {
         KP.clearTokens();
-        Logger.info('settings', 'tokens cleared by user');
+
         Lampa.Noty.show(Lampa.Lang.translate('kp_logged_out'));
       }
     });
@@ -4018,7 +3541,6 @@
       onChange: function () { openAuthModal(); }
     });
 
-
   }
 
   /* ============================================================ *
@@ -4028,7 +3550,7 @@
   function launchActivity(movie) {
     var ruTitle = (movie && (movie.title || movie.name)) || '';
     var origTitle = (movie && (movie.original_title || movie.original_name)) || '';
-    Logger.info('launch', 'open activity', { id: movie && movie.id, title: ruTitle, orig: origTitle });
+
     Lampa.Activity.push({
       url:        '',
       title:      'KinoPub · ' + (ruTitle || origTitle || 'Видео'),
@@ -4104,16 +3626,6 @@
         ru: 'Сессия kinopub очищена',
         en: 'kinopub session cleared',
         ua: 'Сесію kinopub очищено'
-      },
-      kp_set_log_url: {
-        ru: 'URL лог-сервера',
-        en: 'Log server URL',
-        ua: 'URL лог-серверу'
-      },
-      kp_set_log_url_descr: {
-        ru: 'Адрес сервера для удалённого приёма логов плагина (например http://192.168.1.10:8088). Оставьте пустым чтобы выключить.',
-        en: 'Address of remote log server (e.g. http://192.168.1.10:8088). Empty to disable.',
-        ua: 'Адреса сервера для віддаленого приймання логів (наприклад http://192.168.1.10:8088). Порожнє - вимкнути.'
       },
       kp_set_max_quality: {
         ru: 'Макс. качество',
@@ -4217,7 +3729,7 @@
       },
       kp_region_fail: {
         ru: 'Не удалось перенастроить регион (см. лог)',
-        en: 'Failed to re-configure region (see log)',
+        en: 'Failed to re-configure region',
         ua: 'Не вдалося переналаштувати регіон (див. лог)'
       },
       online_balanser_dont_work: {
@@ -4273,7 +3785,7 @@
         if (buttons.length) buttons.prepend(btn);
         else holder.find('.full-start__button').first().before(btn);
       } catch (err) {
-        Logger.error('button', 'mount failed', String(err));
+
       }
     });
 
@@ -4281,62 +3793,28 @@
     if (KP.hasToken()) {
       var bg = new Lampa.Reguest();
       KP.profile(bg, function (j) {
-        Logger.info('auth', 'profile ok', j && j.user && { name: j.user.username, subscribed: j.user.subscription });
+
         // v1.0.66: capture user identity for voice-sync namespace
         if (j && j.user && j.user.username) {
           kpUserId = String(j.user.username).toLowerCase().replace(/[^a-z0-9_.\-]/g, '');
-          Logger.info('voicesync', 'user namespace ready', { userId: kpUserId });
+
         }
       }, function () {
-        Logger.warn('auth', 'profile check failed');
+
       });
       // Refresh device identity on every startup — kinoapi.com docs recommend
       // this so kinopub UI keeps device record up-to-date with current OS/build.
       notifyDeviceIdentity(new Lampa.Reguest());
-    } else {
-      Logger.info('auth', 'no token at startup');
     }
 
     // Privacy fork: keep KinoPub choices local; do not register CUB synchronization.
 
-    // Subscribe to GLOBAL Lampa.Listener channels (only app/activity/controller
-    // actually fire here — `player` and `video` channels DON'T exist globally).
-    var DENY_TYPES = { timeupdate: 1, progress: 1, time: 1, tick: 1 };
-    function logEvt(channel, e) {
-      if (!e || !e.type) return;
-      if (DENY_TYPES[e.type]) return;
-      var data = {};
-      if (e.url)               data.url      = String(e.url).slice(0, 200);
-      if (e.code != null)      data.code     = e.code;
-      if (e.message)           data.message  = String(e.message).slice(0, 400);
-      if (e.error)             data.error    = String(e.error).slice(0, 400);
-      if (e.fatal != null)     data.fatal    = e.fatal;
-      if (e.time != null)      data.time     = e.time;
-      if (e.duration != null)  data.duration = e.duration;
-      if (e.status != null)    data.status   = e.status;
-      if (e.down)              data.down     = e.down;
-      if (e.networkState != null) data.networkState = e.networkState;
-      if (e.readyState != null)   data.readyState   = e.readyState;
-      Logger.info('lampa-evt', channel + '/' + e.type, Object.keys(data).length ? data : undefined);
-    }
-    ['app', 'activity', 'controller'].forEach(function (ch) {
-      try {
-        Lampa.Listener.follow(ch, function (e) { logEvt(ch, e); });
-      } catch (err) {
-        Logger.warn('lampa-evt', 'cannot follow ' + ch, String(err));
-      }
-    });
-
     // Lampa keeps player events on LOCAL listeners on its modules, NOT global.
     // Player.listener: create / start / ready / destroy / external
     // PlayerVideo.listener: error / canplay / loadeddata / ended / tracks / levels / subs / translate
-    //   error payload: { error: <string>, fatal: <bool> }  ← what we need
     try {
       if (Lampa.Player && Lampa.Player.listener) {
-        ['create', 'start', 'ready', 'destroy', 'external'].forEach(function (evt) {
-          Lampa.Player.listener.follow(evt, function (e) { logEvt('Player', { type: evt }); });
-        });
-        if (!KP_BARE_MODE) {
+        {
           // Actual audio labels are owned by Lampa's player, not the source filter.
           Lampa.Player.listener.follow('destroy', function () { cleanupNextEpisodeLabelOverride(); });
         }
@@ -4356,51 +3834,19 @@
           setTimeout(function () {
             if (doFullRebuild && typeof window._kpRefreshFilterAndChips === 'function') {
               try { window._kpRefreshFilterAndChips(); }
-              catch (e) { Logger.warn('voice', 'refresh hook failed', String(e)); refreshAllKpVoiceChips(); }
+              catch (e) {  refreshAllKpVoiceChips(); }
             } else {
               refreshAllKpVoiceChips();
             }
           }, 100);
         });
-      } else {
-        Logger.warn('player-evt', 'Lampa.Player.listener unavailable');
       }
     } catch (err) {
-      Logger.warn('player-evt', 'Player.listener failed', String(err));
+
     }
     try {
       if (Lampa.PlayerVideo && Lampa.PlayerVideo.listener) {
-        // every event we care about — error first because that's the diagnosis goal
-        ['error', 'canplay', 'loadeddata', 'ended', 'tracks', 'levels', 'subs', 'translate', 'play', 'pause', 'rewind']
-          .forEach(function (evt) {
-            Lampa.PlayerVideo.listener.follow(evt, function (e) {
-              logEvt('PlayerVideo', { type: evt,
-                error:   e && e.error,
-                fatal:   e && e.fatal,
-                tracks:  e && e.tracks && e.tracks.length,
-                levels:  e && e.levels && e.levels.length,
-                subs:    e && e.subs && e.subs.length
-              });
-            });
-          });
-
-        // v1.0.29-diag: always log AVPlayer track info on canplay.
-        // Need to compare HLS2 vs HLS4 enumerated tracks to know whether
-        // setSelectTrack can switch among kinopub's 12 audio renditions.
-        var avplayDumped = false;
-        Lampa.PlayerVideo.listener.follow('canplay', function () {
-          if (avplayDumped) return;
-          avplayDumped = true;
-          dumpAvplayTracks('canplay');
-        });
-        Lampa.PlayerVideo.listener.follow('tracks', function () {
-          if (avplayDumped) return;
-          avplayDumped = true;
-          dumpAvplayTracks('tracks-event');
-        });
-        Lampa.Player.listener.follow('destroy', function () { avplayDumped = false; });
-
-        if (!KP_BARE_MODE) {
+        {
           var voiceApplied = false;
           Lampa.Player.listener.follow('start', function (play) {
             pendingVoice = play && play._kpVoice || null;
@@ -4418,37 +3864,9 @@
             pendingVoice = null;
           });
         }
-      } else {
-        Logger.warn('player-evt', 'Lampa.PlayerVideo.listener unavailable');
       }
     } catch (err) {
-      Logger.warn('player-evt', 'PlayerVideo.listener failed', String(err));
-    }
 
-    // Direct delegate on any <video> element that gets created by Lampa.
-    // Captures HTMLMediaElement errors which often don't reach console.
-    try {
-      $(document).on('error', 'video', function (e) {
-        var v = e && e.target;
-        var err = v && v.error;
-        Logger.error('video-elem', 'native error', {
-          code: err && err.code,
-          message: err && err.message,
-          src: v && (v.currentSrc || v.src || '').slice(0, 200),
-          networkState: v && v.networkState,
-          readyState: v && v.readyState
-        });
-      });
-      $(document).on('stalled waiting abort', 'video', function (e) {
-        var v = e && e.target;
-        Logger.warn('video-elem', e.type, {
-          src: v && (v.currentSrc || v.src || '').slice(0, 200),
-          networkState: v && v.networkState,
-          readyState: v && v.readyState
-        });
-      });
-    } catch (err) {
-      Logger.warn('video-elem', 'delegate error handler failed', String(err));
     }
 
     // v1.0.36: monkey-patch Lampa.PlayerVideo.url to skip Lampa's bundled
@@ -4464,8 +3882,6 @@
     // plugin transparently falls back to v1.0.28 HLS2-only mode.
     checkProxyAvailability();
 
-    if (window.KpAudioDiagnostics) window.KpAudioDiagnostics.attach(Lampa);
-    Logger.info('boot', 'kp.js initialized');
   }
 
   startPlugin();
