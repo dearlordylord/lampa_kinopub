@@ -22,7 +22,7 @@
    *  CONSTANTS                                                   *
    * ============================================================ */
 
-  var PLUGIN_VERSION  = '1.0.73-personal.8';
+  var PLUGIN_VERSION  = '1.0.74-personal.14';
   // Public manifest-proxy URL — set near KP_PROXY_URL declaration below.
   var COMPONENT_NAME  = 'online_kp';
   var BALANSER        = 'kpapi';
@@ -363,10 +363,10 @@
       deviceCode:      deviceCode,
       pollDeviceToken: pollDeviceToken,
       refresh:         refresh,
-      search: function (network, query, type, ok, err) {
+      search: function (network, query, type, ok, err, page) {
         // /v1/items/search?q=&field=title is the proper endpoint per kinoapi.com.
         // /v1/items expects browsing-style filters (genre/year/etc), not a fulltext q.
-        var params = { q: query, field: 'title', perpage: 50 };
+        var params = { q: query, field: 'title', perpage: 50, page: page || 1 };
         if (type) params.type = type;
         api(network, '/items/search', params, ok, err);
       },
@@ -2058,6 +2058,10 @@
     var choice   = { season: 0, voice: 0, voice_name: '' };
     var filterItems = {};
     var waitSimilars = false;
+    var searchGeneration = 0;
+    var searchNonLetters;
+    try { searchNonLetters = new RegExp('[^\\p{L}\\p{N}]', 'gu'); }
+    catch (e) { searchNonLetters = /[^a-z0-9\u00c0-\u02ff\u0370-\u1fff\u2c00-\ua7ff\uac00-\ud7af\uf900-\ufdff]/g; }
 
     if (!KP.hasToken()) {
       Logger.info('source', 'no token, opening auth modal');
@@ -2083,26 +2087,14 @@
     this.searchByTitle = function (_object_, query) {
       var self = this;
       object = _object_;
+      var generation = ++searchGeneration;
 
-      var year = parseInt((object.movie.release_date || object.movie.first_air_date || '0000').slice(0, 4), 10);
-      var orig = object.movie.original_name || object.movie.original_title || '';
-      var rus  = object.movie.name || object.movie.title || '';
-      // imdb id may live on the movie object itself or under external_ids
-      var imdbRaw = object.movie.imdb_id ||
-                    (object.movie.external_ids && object.movie.external_ids.imdb_id) ||
-                    '';
-      var imdbNum = imdbRaw ? parseInt(String(imdbRaw).replace(/^tt/i, ''), 10) : 0;
       // serial detection: TMDB tv-show carries `name` and `first_air_date`
       var isSerial = !!(object.movie.name || object.movie.first_air_date || object.movie.number_of_seasons);
       var typeFilter = isSerial ? 'serial' : 'movie';
 
-      Logger.info('source', 'searchByTitle', {
-        query: query, year: year, orig: orig, rus: rus,
-        imdb: imdbRaw, imdbNum: imdbNum, type: typeFilter
-      });
-
       network.clear();
-      searchWithFallbacks(fallbackQueries(query, typeFilter, orig, rus), function (json) {
+      searchWithFallbacks(fallbackQueries(query, typeFilter), generation, function (json) {
         var items = (json && json.items) || [];
         Logger.info('source', 'search ok', { count: items.length });
 
@@ -2114,55 +2106,19 @@
           Logger.debug('source', 'top candidates', preview);
         }
 
-        var card = null;
+        if (generation !== searchGeneration) return;
+        var trusted = trustedMatches(items);
+        // Multiple releases of one work are a choice, never API-order roulette.
+        var card = trusted.length === 1 ? trusted[0] : null;
+        if (trusted.length > 1) items = trusted;
 
-        // 1) IMDB ID exact match — by far the most reliable, skips title noise
-        if (imdbNum) {
-          card = items.find(function (c) {
-            return parseInt(c.imdb || 0, 10) === imdbNum;
-          });
-          if (card) Logger.info('source', 'matched by imdb', { id: card.id, imdb: card.imdb });
-        }
-
-        // 2) type + year(±1) + parsed title match
-        if (!card) {
-          card = items.find(function (c) {
-            var cy = parseInt(c.year || 0, 10);
-            var t = splitKpTitle(c.title);
-            var typeOk = isSerial ? /serial|tvshow/i.test(c.type || '')
-                                  : !/serial|tvshow/i.test(c.type || '');
-            var titleOk = (orig && normalize(t.orig) === normalize(orig)) ||
-                          (rus  && normalize(t.rus)  === normalize(rus));
-            return typeOk && Math.abs(cy - year) <= 1 && titleOk;
-          });
-          if (card) Logger.info('source', 'matched by title+year+type', { id: card.id, year: card.year });
-        }
-
-        // 3) loose title+year (any type) — TMDB and kinopub may disagree on type
-        if (!card) {
-          card = items.find(function (c) {
-            var cy = parseInt(c.year || 0, 10);
-            var t = splitKpTitle(c.title);
-            return Math.abs(cy - year) <= 1 && (
-              (orig && normalize(t.orig) === normalize(orig)) ||
-              (rus  && normalize(t.rus)  === normalize(rus))
-            );
-          });
-          if (card) Logger.info('source', 'matched by title+year (loose)', { id: card.id });
-        }
-
-        // 4) single hit — trust it
-        if (!card && items.length === 1) {
-          card = items[0];
-          Logger.info('source', 'single result, taking it', { id: card.id });
-        }
-
-        var parts = isSerial ? laterSeasonParts(card ? parseInt(card.year || 0, 10) : year) : [];
+        var parts = isSerial ? laterSeasonParts(card ? parseInt(card.year || 0, 10) : parseInt(String(object.movie.first_air_date || '').slice(0, 4), 10)) : [];
         if (parts.length) {
           // TMDB folds later anime parts into one show (JoJo 2012 → season 6
           // "Steel Ball Run", 2026); kinopub lists them as separate items.
           Logger.info('source', 'searching later season parts', parts);
-          searchSeasonParts(parts, function (extras) {
+          searchSeasonParts(parts, generation, function (extras) {
+            if (generation !== searchGeneration) return;
             extras = extras.filter(function (c) { return !card || c.id !== card.id; });
             if (!extras.length) return openMatch(self, card, items);
             Logger.info('source', 'season parts found, showing choice', { count: extras.length });
@@ -2180,18 +2136,79 @@
       });
     };
 
-    // Kinopub may file a title under another type or a slightly different
-    // name; retry before declaring it missing. First non-empty answer wins.
-    function fallbackQueries(query, type, orig, rus) {
-      var list = [[query, type], [query, ''], [rus, ''], [orig, '']];
-      titleWords(rus || query).slice(0, 4).forEach(function (w) { if (w.length >= 4) list.push([w, '']); });
+    // Search all known aliases before deciding what work a result represents.
+    // A search hit is retrieval evidence, never an identity guarantee.
+    function searchTitles() {
+      var movie = object.movie;
+      var titles = [movie.name, movie.title, movie.original_name, movie.original_title];
+      var alternatives = movie.alternative_titles || {};
+      var priorities = { RU: 0, US: 1, GB: 2, JP: 3 };
+      (alternatives.titles || alternatives.results || []).slice().sort(function (a, b) {
+        var ap = a && priorities[a.iso_3166_1], bp = b && priorities[b.iso_3166_1];
+        return (ap === undefined ? 4 : ap) - (bp === undefined ? 4 : bp);
+      }).forEach(function (a) {
+        if (a && a.title) titles.push(a.title);
+      });
       var seen = {};
-      return list.filter(function (q) {
-        var key = q[0] + '|' + q[1];
-        if (!q[0] || seen[key]) return false;
+      return titles.filter(function (t) {
+        var key = searchNormalize(t);
+        if (!key || seen[key]) return false;
         seen[key] = true;
         return true;
       });
+    }
+
+    function searchNormalize(title) {
+      var text = String(title || '').toLowerCase().replace(/ё/g, 'е');
+      // Fold Latin accents without erasing Japanese voicing marks, Cyrillic й,
+      // or decomposing Hangul into characters outside a script allowlist.
+      try {
+        text = text.normalize('NFKC').replace(/[\u00c0-\u024f]/g, function (c) {
+          return c.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        });
+      } catch (e) {}
+      return text.replace(searchNonLetters, '');
+    }
+
+    function imdbId(value) {
+      var text = String(value || '').replace(/^tt/i, '');
+      return /^\d+$/.test(text) && Number(text) > 0 ? String(Number(text)) : '';
+    }
+
+    function trustedMatches(items) {
+      var movie = object.movie;
+      var wantedId = imdbId(movie.imdb_id || (movie.external_ids || {}).imdb_id);
+      var exactIds = wantedId ? items.filter(function (c) { return imdbId(c.imdb) === wantedId; }) : [];
+      if (exactIds.length) return exactIds.sort(byYearDesc);
+      var aliases = searchTitles().map(searchNormalize);
+      var year = parseInt(String(movie.release_date || movie.first_air_date || '').slice(0, 4), 10);
+      var serial = !!(movie.name || movie.first_air_date || movie.number_of_seasons);
+      return items.filter(function (c) {
+        if (wantedId && imdbId(c.imdb) && imdbId(c.imdb) !== wantedId) return false;
+        var type = String(c.type || '').toLowerCase();
+        var typeOk = !type || type === 'anime' || (serial ? /serial|tvshow/.test(type) : /^(movie|documovie|3d|4k)$/.test(type));
+        var yearOk = year && c.year && Math.abs(Number(c.year) - year) <= 1;
+        var titles = String(c.title || '').split(/\s*\/\s*/).map(searchNormalize).filter(Boolean);
+        return typeOk && yearOk && titles.some(function (t) { return aliases.indexOf(t) >= 0; });
+      }).sort(function (a, b) {
+        return Math.abs(Number(a.year) - year) - Math.abs(Number(b.year) - year) || Number(a.id) - Number(b.id);
+      });
+    }
+
+    function fallbackQueries(query, type) {
+      var titles = searchTitles();
+      var list = [[query, type, true], [query, '', true]];
+      titles.slice(0, 10).forEach(function (t) { list.push([t, '', true]); });
+      titles.forEach(function (t) {
+        titleWords(t).slice(0, 4).forEach(function (w) { if (w.length >= 3) list.push([w, '']); });
+      });
+      var seen = {};
+      return list.filter(function (q) {
+        var key = searchNormalize(q[0]) + '|' + q[1];
+        if (!searchNormalize(q[0]) || seen[key]) return false;
+        seen[key] = true;
+        return true;
+      }).slice(0, 24);
     }
 
     // Crude Russian/Latin stems: "Невероятные приключения ДжоДжо" ->
@@ -2232,22 +2249,45 @@
       }).slice(0, 30).map(function (x) { return x.c; });
     }
 
-    function searchWithFallbacks(queries, ok, err) {
-      var lastError = null, firstHit = null;
-      (function next(i) {
-        if (i >= queries.length) return firstHit ? ok(firstHit) : (lastError ? err(lastError.xhr, lastError.status) : ok({ items: [] }));
+    function searchWithFallbacks(queries, generation, ok, err) {
+      var lastError = null, successful = 0, items = [], seen = {}, pageSignatures = {};
+      function finish() {
+        if (generation !== searchGeneration) return;
+        if (!successful && lastError) return err(lastError.xhr, lastError.status);
+        ok({ items: items });
+      }
+      function next(i, page) {
+        if (generation !== searchGeneration) return;
+        if (i >= queries.length) return finish();
+        // Broad word retrieval is unnecessary after full aliases establish identity.
+        if (page === 1 && !queries[i][2] && trustedMatches(items).length) return finish();
         KP.search(network, queries[i][0], queries[i][1], function (json) {
-          if (json && json.items && json.items.length && !firstHit) firstHit = json;
-          if (json && json.items && json.items.length && relevantSimilars(json.items).length) {
-            if (i) Logger.info('source', 'fallback query hit', { query: queries[i][0], type: queries[i][1] });
-            return ok(json);
-          }
-          next(i + 1);
+          if (generation !== searchGeneration) return;
+          successful++;
+          var batch = (json && json.items) || [];
+          var signature = i + '|' + batch.map(function (c) { return c && c.id; }).join(',');
+          var repeatedPage = !!pageSignatures[signature];
+          pageSignatures[signature] = true;
+          batch.forEach(function (c) {
+            if (!c || !c.id) return;
+            if (!seen[c.id]) { seen[c.id] = true; items.push(c); }
+          });
+          // Only a stable identifier may short-circuit alias discovery.
+          var wantedId = imdbId(object.movie.imdb_id || (object.movie.external_ids || {}).imdb_id);
+          if (wantedId && items.some(function (c) { return imdbId(c.imdb) === wantedId; })) return finish();
+          var pagination = (json && json.pagination) || {};
+          var current = Number(pagination.current || page);
+          var pages = Number(pagination.pages || pagination.total || 0);
+          // Cap retrieval and stop if the service ignores page. Never loop forever.
+          if (batch.length && !repeatedPage && current < pages && page < 5) return next(i, page + 1);
+          next(i + 1, 1);
         }, function (xhr, status) {
+          if (generation !== searchGeneration) return;
           lastError = { xhr: xhr, status: status };
-          next(i + 1);
-        });
-      })(0);
+          next(i + 1, 1);
+        }, page);
+      }
+      next(0, 1);
     }
 
     // The logger is a no-op in this build; tell the viewer why nothing shows.
@@ -2263,7 +2303,6 @@
         } else if (items.length) {
           var relevant = relevantSimilars(items);
           Logger.warn('source', 'no exact match, showing similars', { count: items.length, relevant: relevant.length });
-          if (relevant.length === 1) return self.find(relevant[0].id);
           waitSimilars = true;
           component.similars((relevant.length ? relevant : rankedSimilars(items)).map(adaptSimilar));
           component.loading(false);
@@ -2286,10 +2325,11 @@
       }).slice(-6);
     }
 
-    function searchSeasonParts(parts, done) {
+    function searchSeasonParts(parts, generation, done) {
       var found = [];
       var seen = {};
       (function next(i) {
+        if (generation !== searchGeneration) return;
         if (i >= parts.length) return done(found);
         var part = parts[i];
         var q = part.name.replace(/[«»"“”„]/g, '').replace(/\s+/g, ' ').trim();
@@ -2309,8 +2349,10 @@
     this.find = function (id) {
       var self = this;
       Logger.info('source', 'find() id=' + id);
+      var generation = ++searchGeneration;
       network.clear();
       KP.item(network, id, function (json) {
+        if (generation !== searchGeneration) return;
         if (!json || !json.item) {
           Logger.warn('source', 'item empty', json);
           notifyFailure('empty', null);
@@ -2326,6 +2368,7 @@
           component.doesNotAnswer();
         }
       }, function (xhr, status) {
+        if (generation !== searchGeneration) return;
         Logger.error('source', 'find error', { http: xhr && xhr.status, status: status });
         notifyFailure('item', xhr);
         component.doesNotAnswer();
@@ -2371,6 +2414,7 @@
 
     this.destroy = function () {
       Logger.debug('source', 'destroy');
+      searchGeneration++;
       network.clear();
       raw = null;
       extract = null;

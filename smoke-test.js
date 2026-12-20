@@ -74,7 +74,7 @@ const Lampa = {
     this.silent = function (url, ok, err, body, params) {
       apiRequests.push({ url, body, headers: params && params.headers });
       if (url.includes('/v1/items/media-links?')) { mediaRequests.push({ url, ok, err, network: this }); return; }
-      if (url.includes('/v1/items/search?') && searchResponder) { const sp = new URL(url).searchParams; const r = searchResponder(sp.get('q'), sp.get('type') || ''); if (r === 'fail') err({ status: 503 }, 'error'); else ok(r); return; }
+      if (url.includes('/v1/items/search?') && searchResponder) { const sp = new URL(url).searchParams; const r = searchResponder(sp.get('q'), sp.get('type') || '', Number(sp.get('page') || 1)); if (r === 'fail') err({ status: 503 }, 'error'); else if (r && r.defer) r.defer(ok, err); else ok(r); return; }
       if (/\/v1\/items\/\d+$/.test(url)) { itemRequests.push(url); }
       if (url.endsWith('/v1/user')) ok({ user: { username: 'review-user' } });
       else ok({});
@@ -162,6 +162,12 @@ try {
 } catch (e) {
   console.error('!!! kp.js threw at boot:', e && e.stack || e);
   ok = false;
+}
+
+// Other checks can reuse the same real plugin runtime without running this suite.
+if (require.main !== module) {
+  module.exports = { Lampa, storage, createSource: sandbox.window.__reviewCreateSource };
+  return;
 }
 
 const maliciousVoiceHtml = sandbox.window.__reviewVoiceChips([{ lang: 'rus', type: { short_title: '<img src=x onerror=alert(1)>', title: 'Dub' } }], '', '', false);
@@ -486,6 +492,71 @@ try {
   fail++;
   console.error('FAIL search fallbacks:', error.stack || error);
 }
+
+
+// Exercise the actual source entry point, including query retries and selection.
+function resolveSearch(movie, responder, query) {
+  const choices = [], queries = [];
+  searchResponder = (q, type, page) => { queries.push([q, type, page]); return responder(q, type, page); };
+  itemRequests.length = 0;
+  const component = { similars: xs => choices.push(Array.from(xs, x => x.id)), loading() {}, doesNotAnswer() {} };
+  new sandbox.window.__reviewCreateSource(component, { movie }).searchByTitle({ movie }, query || movie.name || movie.title);
+  searchResponder = null;
+  return { opened: itemRequests.map(url => Number(url.split('/').pop())), choices, queries };
+}
+
+for (const example of [
+  {
+    name: 'Frieren: a changed Russian title and anime classification',
+    movie: { name: 'Фрирен, провожающая в последний путь', original_name: '葬送のフリーレン', first_air_date: '2023-09-29', alternative_titles: { results: [{ title: 'Sousou no Frieren' }] } },
+    target: { id: 901, title: 'Фрирен: За гранью конца путешествия / Sousou no Frieren', year: 2023, type: 'anime' },
+    noise: { id: 902, title: 'Последний путь / Last Journey', year: 2023, type: 'movie' },
+    word: 'Фрирен'
+  },
+  {
+    name: 'Brat: an early related hit must not hide the original movie',
+    movie: { title: 'Брат', original_title: 'Брат', release_date: '1997-05-17' },
+    target: { id: 903, title: 'Брат / Brat', year: 1997, type: 'movie' },
+    noise: { id: 904, title: 'Брат 2 / Brother 2', year: 2000, type: 'movie' },
+    word: 'Брат'
+  }
+]) {
+  try {
+    const assert = require('node:assert/strict');
+    const r = resolveSearch(example.movie, (q, type) => ({ items: !type && q === example.word ? [example.noise, example.target] : [example.noise] }));
+    assert.deepEqual(r.opened, [example.target.id], example.name + ': correct item must open');
+    pass++; console.log('OK   ' + example.name);
+  } catch (error) { fail++; console.error('FAIL ' + example.name + ': ' + error.message); }
+}
+
+try {
+  const assert = require('node:assert/strict');
+  const delayed = [];
+  const shown = [];
+  const comp = { similars: xs => shown.push(Array.from(xs, x => x.id)), loading() {}, doesNotAnswer() {} };
+  const first = { title: 'Первый фильм', original_title: 'First Movie', release_date: '1997-01-01' };
+  const second = { title: 'Второй фильм', original_title: 'Second Movie', release_date: '2000-01-01' };
+  searchResponder = () => ({ defer: ok => delayed.push(ok) });
+  const src = new sandbox.window.__reviewCreateSource(comp, { movie: first });
+  itemRequests.length = 0;
+  src.searchByTitle({ movie: first }, first.title);
+  searchResponder = () => ({ items: [{ id: 911, title: 'Второй фильм / Second Movie', year: 2000, type: 'movie' }] });
+  src.searchByTitle({ movie: second }, second.title);
+  delayed[0]({ items: [{ id: 910, title: 'Первый фильм / First Movie', year: 1997, type: 'movie' }] });
+  assert.deepEqual(itemRequests.map(url => Number(url.split('/').pop())), [911], 'old search cannot open over newer search');
+  searchResponder = () => ({ defer: ok => delayed.push(ok) });
+  src.searchByTitle({ movie: first }, first.title);
+  src.destroy();
+  delayed[1]({ items: [{ id: 910, title: 'Первый фильм / First Movie', year: 1997, type: 'movie' }] });
+  assert.equal(itemRequests.length, 1, 'destroyed search cannot open an item');
+  searchResponder = null;
+  pass++; console.log('OK   delayed responses cannot overwrite a new or destroyed search');
+} catch (error) { searchResponder = null; fail++; console.error('FAIL search lifecycle:', error.stack || error); }
+
+try {
+  require('./search-tests.cjs')(resolveSearch);
+  pass++;
+} catch (error) { fail++; console.error('FAIL search fuzz:', error.stack || error); }
 
 console.log(`\n=== ${pass} pass, ${fail} fail ===`);
 process.exit(fail ? 1 : 0);
