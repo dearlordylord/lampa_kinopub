@@ -1,5 +1,25 @@
 # Search identity repair, 2026-12-19
 
+Current status (2026-12-20): published in personal build **2026.12.20.14**,
+plugin `0bbb1d7`. The user clarified that the actual selected card is
+`The Apothecary Diaries`, including after Russian catalogue searches. Earlier
+hardware checks that explicitly launched Russian metadata did not reproduce that
+input and must not be treated as verification of the English-card failure.
+
+The regression now starts with the real English TMDB payload, mounts the real
+full-card source button, and forwards that same unchanged movie object into the
+real resolver. The old resolver opens no matching KinoPub item; the repaired one
+selects item **95137**, using the card's alternative titles and IMDb **26743760**.
+The visible English title is preserved. No title-specific production rule was added.
+
+Validation: 58 smoke/property checks, two seeds with 2,000 fuzz scenarios each,
+the DOM source-button regression, 15 saved real-response cases, published-asset
+hashes, and startup/privacy checks. A complete English search-UI run on the Samsung
+was prepared but did not produce a capture; do not claim that hardware step passed.
+All temporary startup actions and collectors have been removed. Diagnostic URLs
+serve compatibility redirects only. The chronological notes below retain earlier
+checkpoints, including assumptions superseded by the user's clarification.
+
 The previous resolver stopped when a result shared title stems with the card,
 kept only that query's response, and trusted any single result. Consequently,
 a related film could prevent discovery of the requested film. Available TMDB
